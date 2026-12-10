@@ -12892,7 +12892,7 @@
         const raw = localStorage.getItem(KEY_EMPLOYEE_DIRECTORY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed)) return parsed;
         }
       } catch (e) {
         console.error('Lỗi khi tải danh mục nhân sự:', e);
@@ -13042,7 +13042,7 @@
         const raw = localStorage.getItem(KEY_QR_INVENTORY);
         if (raw) {
           const parsed = JSON.parse(raw);
-          if (Array.isArray(parsed) && parsed.length > 0) return parsed;
+          if (Array.isArray(parsed)) return parsed;
         }
       } catch (err) {
         console.error('Lỗi khi đọc lịch sử kiểm kê QR:', err);
@@ -14439,6 +14439,10 @@
         qrCurrentSession.members = [];
         qrCurrentSession.dept = '';
       }
+      if (typeof qrInventoryRecords !== 'undefined') {
+        qrInventoryRecords = [];
+      }
+      try { localStorage.setItem(KEY_QR_INVENTORY, '[]'); } catch(e) {}
 
       // 2. Xóa localStorage & IndexedDB
       try {
@@ -14517,6 +14521,10 @@
         qrCurrentSession.members = [];
         qrCurrentSession.dept = '';
       }
+      if (typeof qrInventoryRecords !== 'undefined') {
+        qrInventoryRecords = [];
+      }
+      try { localStorage.setItem(KEY_QR_INVENTORY, '[]'); } catch(e) {}
       if ($('#uploadHistoryBadge')) $('#uploadHistoryBadge').textContent = '0';
       if ($('#sidebarBadgeSelected')) $('#sidebarBadgeSelected').textContent = '0';
       if ($('#sidebarBadgeReport')) $('#sidebarBadgeReport').textContent = '0';
