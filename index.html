@@ -7526,34 +7526,116 @@
     }
 
     // ------------------------------------------------------------------------
-    // 2. PERSISTENT STORAGE ENGINE CHO DANH MỤC TÀI SẢN (MASTER DATA & BACKUPS)
+    // 2. PERSISTENT STORAGE ENGINE CHO DANH MỤC TÀI SẢN (INDEXEDDB + LOCALSTORAGE)
     // ------------------------------------------------------------------------
+    const DB_MASTER_ASSETS_NAME = 'nab_master_assets_db';
+    const STORE_MASTER_ASSETS = 'master_assets_store';
+    const KEY_DATASET_VERSION = 'nab_dataset_version';
+    const PROD_DATASET_VERSION = '20261210_prod_v1';
+
+    function openMasterAssetsIDB() {
+      return new Promise((resolve) => {
+        if (!window.indexedDB) return resolve(null);
+        const req = indexedDB.open(DB_MASTER_ASSETS_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE_MASTER_ASSETS)) {
+            db.createObjectStore(STORE_MASTER_ASSETS);
+          }
+        };
+        req.onsuccess = (e) => resolve(e.target.result);
+        req.onerror = () => resolve(null);
+      });
+    }
+
+    async function saveMasterDataToIDB(data) {
+      try {
+        const db = await openMasterAssetsIDB();
+        if (!db) return false;
+        return new Promise((resolve) => {
+          const tx = db.transaction([STORE_MASTER_ASSETS], 'readwrite');
+          const store = tx.objectStore(STORE_MASTER_ASSETS);
+          const req = store.put(data, 'current');
+          req.onsuccess = () => resolve(true);
+          req.onerror = () => resolve(false);
+        });
+      } catch (err) {
+        console.warn('Lỗi lưu masterData vào IndexedDB:', err);
+        return false;
+      }
+    }
+
+    async function loadMasterDataFromIDB() {
+      try {
+        const db = await openMasterAssetsIDB();
+        if (!db) return null;
+        return new Promise((resolve) => {
+          const tx = db.transaction([STORE_MASTER_ASSETS], 'readonly');
+          const store = tx.objectStore(STORE_MASTER_ASSETS);
+          const req = store.get('current');
+          req.onsuccess = (e) => resolve(e.target.result || null);
+          req.onerror = () => resolve(null);
+        });
+      } catch (err) {
+        return null;
+      }
+    }
+
+    async function clearMasterDataFromIDB() {
+      try {
+        const db = await openMasterAssetsIDB();
+        if (!db) return;
+        await new Promise((resolve) => {
+          const tx = db.transaction([STORE_MASTER_ASSETS], 'readwrite');
+          const req = tx.objectStore(STORE_MASTER_ASSETS).clear();
+          req.onsuccess = () => resolve();
+          req.onerror = () => resolve();
+        });
+      } catch (err) {}
+    }
+
     function saveMasterDataToStorage(reason = 'Cập nhật') {
       try {
-        // Tự động sao lưu snapshot trước khi ghi đè
-        const rawCurrent = localStorage.getItem(KEY_MASTER_DATA);
-        if (rawCurrent) {
-          let backups = [];
-          try {
-            backups = JSON.parse(localStorage.getItem(KEY_DB_BACKUPS) || '[]');
-          } catch(e) { backups = []; }
-          backups.unshift({
-            timestamp: new Date().toISOString(),
-            reason: reason,
-            count: masterData.length,
-            snapshot: JSON.parse(rawCurrent)
-          });
-          if (backups.length > 8) backups = backups.slice(0, 8); // Giữ tối đa 8 snapshot
-          localStorage.setItem(KEY_DB_BACKUPS, JSON.stringify(backups));
-        }
+        // Lưu toàn bộ vào IndexedDB (hỗ trợ hàng trăm nghìn bản ghi không giới hạn 5MB)
+        saveMasterDataToIDB(masterData);
 
-        // Lưu master data
-        localStorage.setItem(KEY_MASTER_DATA, JSON.stringify(masterData));
+        // Chỉ lưu snapshot & masterData vào localStorage khi kích thước nhỏ (<= 2000 dòng)
+        if (masterData.length <= 2000) {
+          const rawCurrent = localStorage.getItem(KEY_MASTER_DATA);
+          if (rawCurrent) {
+            let backups = [];
+            try {
+              backups = JSON.parse(localStorage.getItem(KEY_DB_BACKUPS) || '[]');
+            } catch(e) { backups = []; }
+            backups.unshift({
+              timestamp: new Date().toISOString(),
+              reason: reason,
+              count: masterData.length,
+              snapshot: JSON.parse(rawCurrent)
+            });
+            if (backups.length > 8) backups = backups.slice(0, 8);
+            localStorage.setItem(KEY_DB_BACKUPS, JSON.stringify(backups));
+          }
+          localStorage.setItem(KEY_MASTER_DATA, JSON.stringify(masterData));
+        } else {
+          try {
+            localStorage.removeItem(KEY_MASTER_DATA);
+            localStorage.removeItem(KEY_DB_BACKUPS);
+          } catch (e) {}
+        }
         return true;
       } catch (err) {
         console.error('Lỗi lưu CSDL tài sản:', err);
         return false;
       }
+    }
+
+    function normalizeMasterRows(parsed) {
+      return parsed.map((item, idx) => ({
+        ...item,
+        id: item.id !== undefined ? item.id : idx,
+        stt: item.stt || String(idx + 1)
+      }));
     }
 
     function loadMasterDataFromStorage() {
@@ -7562,16 +7644,22 @@
         if (raw) {
           const parsed = JSON.parse(raw);
           if (Array.isArray(parsed) && parsed.length > 0) {
-            masterData = parsed.map((item, idx) => ({
-              ...item,
-              id: item.id !== undefined ? item.id : idx,
-              stt: item.stt || String(idx + 1)
-            }));
+            masterData = normalizeMasterRows(parsed);
             return true;
           }
         }
       } catch (err) {
         console.warn('Không thể đọc dữ liệu masterData từ localStorage:', err);
+      }
+      return false;
+    }
+
+    async function loadMasterDataFromStorageAsync() {
+      if (loadMasterDataFromStorage()) return true;
+      const idbData = await loadMasterDataFromIDB();
+      if (Array.isArray(idbData) && idbData.length > 0) {
+        masterData = normalizeMasterRows(idbData);
+        return true;
       }
       return false;
     }
@@ -14369,6 +14457,8 @@
         keysToPurge.forEach(k => {
           try { localStorage.removeItem(k); } catch(e) {}
         });
+        try { localStorage.setItem(KEY_DATASET_VERSION, PROD_DATASET_VERSION); } catch(e) {}
+        clearMasterDataFromIDB();
         if (window.indexedDB && DB_EXCEL_STORAGE_NAME) {
           try { indexedDB.deleteDatabase(DB_EXCEL_STORAGE_NAME); } catch(e) {}
         }
@@ -14400,13 +14490,74 @@
       $('#btnResetDatabase').addEventListener('click', () => clearAllAppData(true));
     }
 
-    function initializeApp() {
-      // Bắt đầu với CSDL sạch hoàn toàn cho môi trường WebApp Production
-      const hasExistingData = loadMasterDataFromStorage();
-      if (!hasExistingData) {
-        masterData = [];
-        selectedAssets.clear();
+    function purgeAllDraftStorage() {
+      const keysToPurge = [
+        KEY_MASTER_DATA,
+        KEY_UPLOAD_HISTORY,
+        KEY_DB_BACKUPS,
+        KEY_BI_TICKETS,
+        KEY_TRANSFER_HISTORY,
+        KEY_QR_INVENTORY,
+        KEY_QR_SESSIONS,
+        KEY_QR_CURRENT_SESSION,
+        'nab_selected_assets',
+        'nab_bi_tickets'
+      ];
+      keysToPurge.forEach(k => {
+        try { localStorage.removeItem(k); } catch(e) {}
+      });
+      masterData = [];
+      selectedAssets.clear();
+      transferHistory = [];
+      biTransferTickets = [];
+      biFilteredTickets = [];
+      stagedReconciliation = null;
+      currentReconResult = null;
+      if (typeof qrCurrentSession !== 'undefined' && qrCurrentSession) {
+        qrCurrentSession.members = [];
+        qrCurrentSession.dept = '';
       }
+      if ($('#uploadHistoryBadge')) $('#uploadHistoryBadge').textContent = '0';
+      if ($('#sidebarBadgeSelected')) $('#sidebarBadgeSelected').textContent = '0';
+      if ($('#sidebarBadgeReport')) $('#sidebarBadgeReport').textContent = '0';
+      if ($('#sidebarBadgeQr')) $('#sidebarBadgeQr').textContent = '0';
+    }
+
+    async function initializeApp() {
+      let needsProdSeed = false;
+      try {
+        needsProdSeed = localStorage.getItem(KEY_DATASET_VERSION) !== PROD_DATASET_VERSION;
+      } catch (e) {
+        needsProdSeed = false;
+      }
+
+      if (needsProdSeed) {
+        purgeAllDraftStorage();
+        await clearMasterDataFromIDB();
+        if (window.indexedDB && DB_EXCEL_STORAGE_NAME) {
+          try { indexedDB.deleteDatabase(DB_EXCEL_STORAGE_NAME); } catch(e) {}
+        }
+        try {
+          const resp = await fetch(`./data/master_assets.json?v=${PROD_DATASET_VERSION}`, { cache: 'no-store' });
+          if (resp.ok) {
+            const seedRows = await resp.json();
+            if (Array.isArray(seedRows) && seedRows.length > 0) {
+              masterData = normalizeMasterRows(seedRows);
+              await saveMasterDataToIDB(masterData);
+              try { localStorage.setItem(KEY_DATASET_VERSION, PROD_DATASET_VERSION); } catch (e) {}
+            }
+          }
+        } catch (err) {
+          console.warn('Không thể tải dữ liệu mặc định từ máy chủ:', err);
+        }
+      } else {
+        const hasExistingData = await loadMasterDataFromStorageAsync();
+        if (!hasExistingData) {
+          masterData = [];
+          selectedAssets.clear();
+        }
+      }
+
       if (typeof populateDepartmentFilter === 'function') {
         populateDepartmentFilter();
       }
@@ -14419,6 +14570,9 @@
       renderAll();
       if (typeof renderBiDashboard === 'function') {
         renderBiDashboard();
+      }
+      if (typeof renderUploadHistoryTable === 'function') {
+        renderUploadHistoryTable();
       }
     }
 
